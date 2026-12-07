@@ -32,6 +32,47 @@ fn main() {
 
 ```
 
+## Data and map-backed views
+
+Types such as `LayerData`, `ObjectData`, and `LayerTileData` hold parsed
+data without a reference to the map they came from. Their corresponding
+`Layer<'map>`, `Object<'map>`, and `LayerTile<'map>` types borrow both the
+data and its map. A view dereferences to its data, so you can read fields
+such as `layer.name` directly. Use the view when an operation needs the map,
+such as resolving a layer tile's tileset.
+
+For example, a tile placed on a layer has a local tile ID, a tileset index
+specific to this map, and flip flags. The tileset index is meaningful only
+with the original map, and the tile ID alone does not identify a tile across
+tilesets. The layer tile view can use the map to resolve the tileset and look
+up the tile. That lookup can fail if the tileset does not contain the ID,
+even when the cell is occupied.
+
+```rust
+use tiled::{LayerTileData, LayerType, Loader};
+
+let cell: LayerTileData = {
+    let mut loader = Loader::new();
+    let map = loader.load_tmx_map("assets/tiled_csv.tmx").unwrap();
+    let layer = map.get_layer(0).unwrap();
+    let LayerType::Tiles(tiles) = layer.layer_type() else {
+        panic!("expected a tile layer");
+    };
+    let tile = tiles.get_tile(0, 0).unwrap();
+
+    // The view can resolve the index against the map it borrows.
+    assert_eq!(tile.get_tileset().name, "tilesheet");
+    // Tile borrows its TileData and its Tileset, not the whole map.
+    let definition = tile.get_tile().unwrap();
+    assert_eq!(definition.tileset().name, "tilesheet");
+
+    // Copy just the cell data so it can outlive the map.
+    *tile
+};
+
+assert_eq!(cell.id(), 34); // Local ID within its tileset.
+```
+
 ## FAQ
 ### How do I embed a map into my executable? / How do I read a file from anywhere else that isn't the filesystem's OS?
 The crate does all of its reading through the `read_from` function of the [`ResourceReader`](https://docs.rs/tiled/latest/tiled/trait.ResourceReader.html) that you create the loader with. By default, this reader is set to [`FilesystemResourceReader`](https://docs.rs/tiled/latest/tiled/struct.FilesystemResourceReader.html) and all files are read through the OS's filesystem. You can however change this.
