@@ -130,6 +130,14 @@ map_wrapper!(
 );
 
 impl<'map> LayerTile<'map> {
+    /// Returns the tile's global ID in its map, ignoring placement flags.
+    ///
+    /// See [the map GID lookup](Map::tile_gid) for how map-local IDs are assigned.
+    #[inline]
+    pub fn gid(&self) -> Option<u32> {
+        self.map.tile_gid(self.tileset_index(), self.id())
+    }
+
     /// Get a reference to the layer tile's referenced tile, if it exists.
     #[inline]
     pub fn get_tile(&self) -> Option<Tile<'map>> {
