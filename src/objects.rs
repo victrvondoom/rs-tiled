@@ -551,18 +551,18 @@ impl ObjectData {
     }
 
     fn parse_points(s: &str) -> Result<Vec<(f32, f32)>> {
-        let pairs = s.split(' ');
-        pairs
-            .map(|point| point.split(','))
-            .map(|components| {
-                let v: Vec<&str> = components.collect();
-                if v.len() != 2 {
+        s.split(' ')
+            .map(|point| {
+                let mut coordinates = point.split(',');
+                let (Some(x), Some(y), None) =
+                    (coordinates.next(), coordinates.next(), coordinates.next())
+                else {
                     return Err(Error::MalformedAttributes(
                         "one of a polyline's points does not have an x and y coordinate"
                             .to_string(),
                     ));
-                }
-                let (x, y) = (v[0].parse().ok(), v[1].parse().ok());
+                };
+                let (x, y) = (x.parse().ok(), y.parse().ok());
                 match (x, y) {
                     (Some(x), Some(y)) => Ok((x, y)),
                     _ => Err(Error::MalformedAttributes(
