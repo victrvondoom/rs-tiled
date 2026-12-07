@@ -61,6 +61,57 @@ fn test_gzip_and_zlib_encoded_and_raw_are_the_same() {
 }
 
 #[test]
+fn tile_gids_are_map_local_and_ignore_placement_flags() {
+    let map_xml = |first_gid: u32| {
+        format!(
+            r#"<map version="1.4" orientation="orthogonal" width="2" height="1"
+                    tilewidth="8" tileheight="8">
+                <tileset firstgid="1" source="first.tsx"/>
+                <tileset firstgid="{first_gid}" source="shared.tsx"/>
+                <layer width="2" height="1">
+                    <data encoding="csv">{},0</data>
+                </layer>
+            </map>"#,
+            (first_gid + 1) | 0xe000_0000_u32,
+        )
+    };
+    let map_a = map_xml(50);
+    let map_b = map_xml(90);
+    let sheet = r#"<tileset name="sheet" tilewidth="8" tileheight="8" columns="2"
+                           tilecount="2">
+        <image source="sheet.png" width="16" height="8"/>
+    </tileset>"#;
+    let mut loader = Loader::with_reader(|path: &std::path::Path| {
+        let xml: &str = match path.to_str().unwrap_or_default() {
+            "a.tmx" => &map_a,
+            "b.tmx" => &map_b,
+            "first.tsx" | "shared.tsx" => sheet,
+            _ => return Err(std::io::ErrorKind::NotFound.into()),
+        };
+        std::io::Result::Ok(xml.as_bytes())
+    });
+    let a = loader.load_tmx_map("a.tmx").unwrap();
+    let b = loader.load_tmx_map("b.tmx").unwrap();
+    assert!(std::sync::Arc::ptr_eq(&a.tilesets()[1], &b.tilesets()[1]));
+
+    for (map, gid) in [(&a, 51), (&b, 91)] {
+        let layer = map.get_layer(0).unwrap().as_tile_layer().unwrap();
+        let tile = layer.get_tile(0, 0).unwrap();
+        assert_eq!(tile.tileset_index(), 1);
+        assert_eq!(tile.id(), 1);
+        assert!(tile.flip_h && tile.flip_v && tile.flip_d);
+        assert_eq!(tile.gid(), Some(gid));
+        assert_eq!(map.tile_gid(1, 1), Some(gid));
+        assert!(layer.get_tile(1, 0).is_none());
+    }
+    assert_eq!(a.tile_gid(0, 0), Some(1));
+    assert_eq!(a.tile_gid(0, 49), None);
+    assert_eq!(a.tile_gid(2, 0), None);
+    assert_eq!(a.tile_gid(1, 0x1000_0000), None);
+    assert_eq!(a.tile_gid(1, u32::MAX), None);
+}
+
+#[test]
 fn test_external_tileset() {
     let mut loader = Loader::new();
 
