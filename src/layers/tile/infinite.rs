@@ -8,7 +8,7 @@ use crate::{
 use super::util::parse_data_line;
 
 /// The raw data of a [`InfiniteTileLayer`]. Does not include a reference to its parent [`Map`](crate::Map).
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Clone, Default)]
 pub struct InfiniteTileLayerData {
     chunks: HashMap<(i32, i32), ChunkData>,
 }
@@ -32,32 +32,42 @@ impl InfiniteTileLayerData {
             (encoding, compression)
         );
 
-        let mut chunks = HashMap::<(i32, i32), ChunkData>::new();
+        let mut layer = Self::default();
         parse_tag!(elem, {
             "chunk" => |elem| {
                 let chunk = InternalChunk::new(elem, e.clone(), c.clone(), tilesets)?;
-                for (y, mut row) in chunk.rows() {
-                    let mut x = i64::from(chunk.x);
-                    while !row.is_empty() {
-                        let tile_x = x as i32;
-                        let chunk_pos = ChunkData::tile_to_chunk_pos(tile_x, y);
-                        let relative_pos = (tile_x - chunk_pos.0 * ChunkData::WIDTH as i32, y - chunk_pos.1 * ChunkData::HEIGHT as i32);
-                        let chunk_index = (relative_pos.0 + relative_pos.1 * ChunkData::WIDTH as i32) as usize;
-                        let len = row.len().min(ChunkData::WIDTH as usize - relative_pos.0 as usize);
-                        let (source, rest) = row.split_at(len);
-                        chunks.entry(chunk_pos)
-                            .or_insert_with(ChunkData::new)
-                            .tiles[chunk_index..chunk_index + len]
-                            .copy_from_slice(source);
-                        row = rest;
-                        x += len as i64;
-                    }
-                }
+                layer.insert_chunk(chunk);
                 Ok(())
             }
         });
+        Ok(layer)
+    }
 
-        Ok(Self { chunks })
+    pub(crate) fn insert_chunk(&mut self, chunk: InternalChunk) {
+        for (y, mut row) in chunk.rows() {
+            let mut x = i64::from(chunk.x);
+            while !row.is_empty() {
+                let tile_x = x as i32;
+                let chunk_pos = ChunkData::tile_to_chunk_pos(tile_x, y);
+                let relative_pos = (
+                    tile_x - chunk_pos.0 * ChunkData::WIDTH as i32,
+                    y - chunk_pos.1 * ChunkData::HEIGHT as i32,
+                );
+                let chunk_index =
+                    (relative_pos.0 + relative_pos.1 * ChunkData::WIDTH as i32) as usize;
+                let len = row
+                    .len()
+                    .min(ChunkData::WIDTH as usize - relative_pos.0 as usize);
+                let (source, rest) = row.split_at(len);
+                self.chunks
+                    .entry(chunk_pos)
+                    .or_insert_with(ChunkData::new)
+                    .tiles[chunk_index..chunk_index + len]
+                    .copy_from_slice(source);
+                row = rest;
+                x += len as i64;
+            }
+        }
     }
 
     /// Obtains the tile data present at the position given.
@@ -170,7 +180,7 @@ impl<'map> Chunk<'map> {
 }
 
 #[derive(Debug, PartialEq, Clone)]
-struct InternalChunk {
+pub(crate) struct InternalChunk {
     /// The X coordinate of the top-left-most tile in the chunk.
     /// Corresponds to the `x` attribute in the TMX format.
     x: i32,
@@ -198,8 +208,17 @@ impl InternalChunk {
             (x, y, width, height)
         );
 
-        let mut tiles = parse_data_line(encoding, compression, elem, tilesets)?;
+        let tiles = parse_data_line(encoding, compression, elem, tilesets)?;
+        Self::from_tiles(x, y, width, height, tiles)
+    }
 
+    pub(crate) fn from_tiles(
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        mut tiles: Vec<Option<LayerTileData>>,
+    ) -> Result<Self> {
         if width != 0 && height != 0 {
             let last_x = i64::from(x) + i64::from(width) - 1;
             let last_y = i64::from(y) + i64::from(height) - 1;
@@ -237,6 +256,61 @@ map_wrapper!(
 );
 
 impl<'map> InfiniteTileLayer<'map> {
+    pub(super) fn tiles_in_rows(
+        &self,
+        bounds: super::TileBounds,
+        left: bool,
+        up: bool,
+    ) -> impl Iterator<Item = ((i32, i32), LayerTile<'map>)> + 'map + use<'map> {
+        let layer = *self;
+        let (min_cx, _) = ChunkData::tile_to_chunk_pos(bounds.min.0, 0);
+        let (max_cx, _) = ChunkData::tile_to_chunk_pos(bounds.max.0, 0);
+        (!bounds.is_empty())
+            .then_some(bounds.min.1..=bounds.max.1)
+            .into_iter()
+            .flat_map(move |ys| super::scan_axis(ys, up))
+            .flat_map(move |y| {
+                let (_, cy) = ChunkData::tile_to_chunk_pos(0, y);
+                let relative_y = y - cy * ChunkData::HEIGHT as i32;
+                super::scan_axis(min_cx..=max_cx, left)
+                    .filter_map(move |cx| layer.get_chunk(cx, cy).map(|chunk| (cx, chunk)))
+                    .flat_map(move |(cx, chunk)| {
+                        let x0 = cx * ChunkData::WIDTH as i32;
+                        let min_x = bounds.min.0.max(x0);
+                        let max_x = bounds.max.0.min(x0 + (ChunkData::WIDTH - 1) as i32);
+                        super::scan_axis(min_x..=max_x, left).filter_map(move |x| {
+                            chunk
+                                .get_tile(x - x0, relative_y)
+                                .map(|tile| ((x, y), tile))
+                        })
+                    })
+            })
+    }
+
+    /// Iterates over occupied cells as ((x, y), tile), in unspecified order.
+    ///
+    /// Coordinates are absolute tile positions and may be negative. The
+    /// iterator scans cells in stored chunks without allocating or traversing
+    /// the space between chunks. Its order is not a rendering order.
+    #[inline]
+    pub fn tiles(&self) -> impl Iterator<Item = ((i32, i32), LayerTile<'map>)> + 'map + use<'map> {
+        let map = self.map;
+        self.data.chunks.iter().flat_map(move |(&(cx, cy), chunk)| {
+            let x0 = cx * ChunkData::WIDTH as i32;
+            let y0 = cy * ChunkData::HEIGHT as i32;
+            chunk
+                .tiles
+                .chunks_exact(ChunkData::WIDTH as usize)
+                .enumerate()
+                .flat_map(move |(y, row)| {
+                    row.iter().enumerate().filter_map(move |(x, cell)| {
+                        cell.as_ref()
+                            .map(|data| ((x0 + x as i32, y0 + y as i32), LayerTile::new(map, data)))
+                    })
+                })
+        })
+    }
+
     /// Obtains the tile present at the position given.
     ///
     /// If the position is empty, this function will return [`None`].

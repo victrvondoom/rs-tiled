@@ -38,14 +38,17 @@ fn test_gzip_and_zlib_encoded_and_raw_are_the_same() {
     let z = loader.load_tmx_map("assets/tiled_base64_zlib.tmx").unwrap();
     let g = loader.load_tmx_map("assets/tiled_base64_gzip.tmx").unwrap();
     let r = loader.load_tmx_map("assets/tiled_base64.tmx").unwrap();
-    let zstd = loader
-        .load_tmx_map("assets/tiled_base64_zstandard.tmx")
-        .unwrap();
     let c = Loader::new().load_tmx_map("assets/tiled_csv.tmx").unwrap();
     compare_everything_but_sources(&z, &g);
     compare_everything_but_sources(&z, &r);
     compare_everything_but_sources(&z, &c);
-    compare_everything_but_sources(&z, &zstd);
+    #[cfg(feature = "zstd")]
+    {
+        let zstd = loader
+            .load_tmx_map("assets/tiled_base64_zstandard.tmx")
+            .unwrap();
+        compare_everything_but_sources(&z, &zstd);
+    }
 
     let layer = as_finite(c.get_layer(0).unwrap().as_tile_layer().unwrap());
     {
@@ -58,6 +61,23 @@ fn test_gzip_and_zlib_encoded_and_raw_are_the_same() {
     assert!(layer.get_tile(0, 2).is_none());
     assert_eq!(layer.get_tile(1, 2).unwrap().id(), 16);
     assert!((0..99).map(|x| layer.get_tile(x, 99)).all(|t| t.is_none()));
+}
+
+#[test]
+fn finite_tile_iterator_matches_coordinate_lookup() {
+    let map = Loader::new().load_tmx_map("assets/tiled_csv.tmx").unwrap();
+    let layer = as_finite(map.get_layer(0).unwrap().as_tile_layer().unwrap());
+    let expected: Vec<_> = (0..layer.height() as i32)
+        .flat_map(|y| {
+            (0..layer.width() as i32)
+                .filter_map(move |x| layer.get_tile(x, y).map(|tile| ((x, y), tile)))
+        })
+        .collect();
+    assert!(!expected.is_empty());
+    assert!(expected.len() < (layer.width() * layer.height()) as usize);
+    // The iterator borrows the map, not the temporary layer wrapper.
+    let occupied = as_finite(map.get_layer(0).unwrap().as_tile_layer().unwrap()).tiles();
+    assert_eq!(occupied.collect::<Vec<_>>(), expected);
 }
 
 #[test]
